@@ -3,6 +3,7 @@ import threading
 
 from server import config
 from server.console import log_line
+from server.network import tls
 from server.network.protocol import FrameTooLarge, ProtocolError, pack_message, try_unpack
 from server.services.context import RequestContext, err
 from server.storage import chat_history
@@ -29,6 +30,16 @@ class SocketServer:
         self.services = services
         self._stop = threading.Event()
         self._sock = None
+        # TLS：开启时在 accept 后、进入连接线程前把裸 socket 包成 SSLSocket。
+        # 初始化失败（缺 cryptography、证书写不了等）则退回明文，保证聊天室仍能用。
+        self._ssl_context = None
+        if config.TLS_ENABLED:
+            try:
+                self._ssl_context = tls.build_server_context(
+                    config.TLS_CERT_PATH, config.TLS_KEY_PATH, log=log_line)
+                log_line(f"[TLS] 已启用，证书 {config.TLS_CERT_PATH}")
+            except Exception as e:
+                log_line(f"[TLS] 初始化失败，退回明文：{e}（可把 CHAT_TLS 设为 0 以消除告警）")
 
     def serve(self):
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -62,6 +73,18 @@ class SocketServer:
             room_id = 0
 
         _enable_keepalive(conn)
+        if self._ssl_context is not None:
+            # 握手放在连接线程里做：明文客户端 / 握手异常只影响这一条连接，
+            # 不会把 accept 主循环带崩。
+            try:
+                conn = self._ssl_context.wrap_socket(conn, server_side=True)
+            except Exception as e:
+                log_line(f"[TLS] 与 {addr} 握手失败（可能是明文客户端）：{e}")
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                return
         self.services.users.attach(conn)
         ctx = RequestContext(user_id="", conn=conn, room_id=room_id,
                              addr=addr, services=self.services)

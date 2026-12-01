@@ -4,6 +4,7 @@ import time
 
 from server import config
 from server.console import make_console_safe
+from server.network import tls
 from server.network.protocol import ProtocolError, pack_message, try_unpack
 
 HOST = "127.0.0.1"
@@ -26,12 +27,19 @@ class ChatClient:
     def connect(self, retries=3, delay=2):
         for i in range(retries):
             try:
-                self.sock = socket.create_connection((self.host, self.port), timeout=5)
+                raw = socket.create_connection((self.host, self.port), timeout=5)
+                if config.TLS_ENABLED:
+                    ctx = tls.build_client_context(config.TLS_VERIFY, config.TLS_CERT_PATH)
+                    # server_hostname 用于 SNI /（开启校验时）主机名匹配
+                    self.sock = ctx.wrap_socket(raw, server_hostname=self.host)
+                else:
+                    self.sock = raw
                 self.sock.settimeout(None)
                 self.running = True
                 # 重连时换一个新的停止事件，避免上一轮心跳线程被"复活"
                 self._hb_stop = threading.Event()
-                print(f"已连接到服务器 {self.host}:{self.port}")
+                tls_note = "（TLS 加密）" if config.TLS_ENABLED else "（明文）"
+                print(f"已连接到服务器 {self.host}:{self.port} {tls_note}")
                 return True
             except Exception as e:
                 print(f"连接失败({i + 1}/{retries}): {e}")
