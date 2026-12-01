@@ -24,6 +24,14 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _bool(name: str, default: bool) -> bool:
+    """环境变量转 bool：1/true/yes/on 为真，0/false/no/off 为假。"""
+    raw = os.getenv(name)
+    if raw in (None, ""):
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 HOST = os.getenv("CHAT_HOST", "0.0.0.0")
 PORT = _int("CHAT_PORT", 10086)
 
@@ -53,6 +61,15 @@ except ValueError:
 AGENT_TIMEOUT = _int("AGENT_TIMEOUT", 60)
 AGENT_MAX_STEPS = _int("AGENT_MAX_STEPS", 5)
 MAX_HISTORY = _int("MAX_HISTORY", 20)
+
+# ==================== TLS 加密 ====================
+# 1 = 给「客户端 ↔ 服务端」的 TCP 链路加密（服务端首次启动自动生成自签证书），0 = 明文。
+# 客户端（bridge / 命令行）与服务端共用同一份 .env，两边必须一致。
+TLS_ENABLED = _bool("CHAT_TLS", True)
+TLS_CERT_PATH = Path(os.getenv("CHAT_TLS_CERT", str(PROJECT_ROOT / "certs" / "server.crt")))
+TLS_KEY_PATH = Path(os.getenv("CHAT_TLS_KEY", str(PROJECT_ROOT / "certs" / "server.key")))
+# 客户端是否严格校验服务端证书：0=只加密不校验（默认，跨机演示最省事）；1=校验（需 SAN 匹配）
+TLS_VERIFY = _bool("CHAT_TLS_VERIFY", False)
 
 # ==================== 心跳与断线检测 ====================
 # 客户端每隔多少秒发一次 ping；服务端超过 IDLE_TIMEOUT 秒没收到任何帧就判定掉线。

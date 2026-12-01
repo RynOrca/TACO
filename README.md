@@ -112,6 +112,7 @@ Agent 默认只被授权读 main；pm:* 永远读不到；agent:<本人> 只在�
 │   │   ├── socket_server.py # 连接线程、收包拆包、keepalive、协议错误处理
 │   │   ├── protocol.py      # 核心：v2 帧（8 字节头 + JSON）、粘包/拆包、帧上限
 │   │   ├── keepalive.py     # IdleReaper：扫描 last_seen，回收半开连接
+│   │   ├── tls.py           # TLS：自签证书自动生成 + SSLContext，加密「客户端↔服务端」链路
 │   │   ├── image_server.py  # 图片 HTTP 通道：POST /upload、GET /img/<文件名>
 │   │   └── asyncio_server（协程）.py   # 早期协程版实现，仅作对照保留
 │   │
@@ -215,6 +216,29 @@ python -m server.main
 ```
 
 然后把某个客户端挂起（或直接不启动它的心跳），15 秒左右它就会从成员列表消失，服务端终端同时打出判定日志；其余客户端收发不受影响。
+
+### TLS 加密
+
+`客户端（bridge / 命令行） ↔ 服务端` 这条 TCP 链路默认走 TLS 加密；浏览器 ↔ 本地桥仍是 `ws://`（只监听 `127.0.0.1` 回环，不外露）。
+
+```
+浏览器 ──ws://127.0.0.1:8765（本地回环）──► bridge ──TLS 加密的 TCP:10086──► server
+```
+
+- **零配置**：服务端首次启动若找不到证书，用 `cryptography` 自动生成一张自签证书 `certs/server.crt` + `server.key`（SAN 覆盖 `localhost` 和 `127.0.0.1`，有效期 10 年）。`certs/` 已加入 `.gitignore`，私钥不会进 git。
+- **单向加密**：客户端默认「只加密、不校验证书」（`CHAT_TLS_VERIFY=0`），跨机/换 IP 演示时最省事；要严格校验就设 `CHAT_TLS_VERIFY=1`（此时用同一张证书当 CA，主机名需与 SAN 匹配）。
+- **降级安全**：`cryptography` 缺失或证书写不了时，服务端退回明文并在日志里明确提示，聊天室照常可用——不会因为加密失败而起不来。
+- **握手在连接线程里做**：明文客户端 / 握手异常只影响那一条连接，accept 主循环不受影响；服务端会打 `[TLS] ... 握手失败（可能是明文客户端）：WRONG_VERSION_NUMBER`。
+
+配置项（`.env`，客户端与服务端共用同一份，两边必须一致）：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `CHAT_TLS` | `1` | `1` 加密，`0` 明文 |
+| `CHAT_TLS_VERIFY` | `0` | 客户端是否严格校验服务端证书 |
+| `CHAT_TLS_CERT` / `CHAT_TLS_KEY` | `certs/server.crt` / `.key` | 证书/私钥路径，缺了自动生成 |
+
+验证方式：启动服务端后日志出现 `[TLS] 已启用，证书 …`；命令行客户端连接时打印 `已连接到服务器 127.0.0.1:10086 （TLS 加密）`。用 `openssl s_client -connect 127.0.0.1:10086` 也能看到协商到 TLSv1.3 的前程握手。
 
 ### 消息体（body）约定
 
@@ -415,6 +439,10 @@ v2 的单帧上限已经到 2MB，但图片仍走 HTTP，原因是：一张图�
 ---
 
 ## 快速开始
+
+> **一键启动（推荐）**：装好 Python 3.10+ 后，直接双击项目根目录的 `打开聊天室.bat`。
+> 首次运行会自动创建 `.venv`、安装依赖、复制 `.env`，随后启动服务端并弹出界面；之后再双击就是直接启动。
+> 下面 2–7 步是它背后做的事，需要手动控制时再看。
 
 ### 1. 环境要求
 
@@ -720,6 +748,8 @@ python -m client.bridge
 | `CHAT_HEARTBEAT_SECONDS` | `20` | 客户端发 ping 的间隔 |
 | `CHAT_IDLE_TIMEOUT` | `60` | 服务端判定掉线的阈值 |
 | `CHAT_REAP_INTERVAL` | `5` | 回收线程扫描间隔 |
+| `CHAT_TLS` | `1` | 客户端↔服务端 TCP 链路是否 TLS 加密（证书缺失时自动生成） |
+| `CHAT_TLS_VERIFY` | `0` | 客户端是否严格校验服务端证书（默认只加密不校验） |
 | `CHAT_TASK_TICK` | `5` | 定时任务扫描间隔（演示可设 1） |
 | `LLM_API_KEY` | 空 | OpenAI 兼容接口 Key；留空时 Agent 降级、聊天正常 |
 | `LLM_BASE_URL` | 空 | 第三方兼容地址（带 `/v1`）；官方接口注释掉 |
